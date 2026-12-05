@@ -95,7 +95,7 @@ DEFAULT_STATIC_RATE_LIMIT_PER_MINUTE = 60
 _TRUSTED_PROXY_HOPS = max(0, int(os.environ.get("ESTNLTK_MCP_TRUSTED_PROXY_HOPS", "1")))
 
 # Bumped manually in lockstep with pyproject.toml's [project].version.
-SERVER_VERSION = "1.1.1"
+SERVER_VERSION = "1.2.0"
 
 # Favicons served alongside the MCP endpoint so Google's favicon service
 # (used by the Anthropic Connectors Directory + tool-call UI in Claude)
@@ -613,6 +613,20 @@ def _legal_index() -> dict:
     if path.endswith(".gz"):
         raw = gzip.decompress(raw)
     return json.loads(raw)
+
+
+@lru_cache(maxsize=1)
+def _crawl_compounds() -> frozenset[str]:
+    """Lazy-load the compound noun lemmas of the web crawl behind the
+    fastText model (data/crawl_compounds.txt.gz, built offline by
+    scripts/build_crawl_compounds.py): one lemma a line, `#` comments.
+    About 252,000 lemmas, 1 MB on disk and about 24 MB in memory."""
+    import gzip
+    path = Path(__file__).resolve().parent / "data" / "crawl_compounds.txt.gz"
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return frozenset(
+            word for line in f
+            if (word := line.strip()) and not word.startswith("#"))
 
 
 # Phase-1 register lexicons. Hand-curated; coarse by design. Real register
@@ -1767,8 +1781,8 @@ _ACADEMIC_MARKERS_ET: frozenset[str] = frozenset({
 _REGISTER_STRUCTURE_MIN_WORDS = 25
 
 # Specialised Estonian legal terms of art. Used to (1) protect them from
-# over-eager simplification, (2) suppress compound-familiarity false
-# 'coinage' flags on legal compounds, (3) mark legal register. STARTER SET.
+# over-eager simplification, (2) attest legal compounds in
+# check_compound_familiarity, (3) mark legal register. STARTER SET.
 _LEGAL_TERMS_OF_ART_ET: frozenset[str] = frozenset({
     "hagi", "hageja", "kostja", "võlgnik", "võlausaldaja", "võlasuhe",
     "õigussuhe", "solidaarvõlgnik", "käendus", "käendaja", "menetlus",
@@ -2079,7 +2093,6 @@ class _HyphenationResult(TypedDict, total=False):
 
 class _CompoundFamiliarityResult(TypedDict, total=False):
     compounds_analysed: int
-    suspect_compounds: list[str]
     unattested_compounds: list[str]
     wordnet_checked: bool
     all_compounds: list[dict]
@@ -4781,25 +4794,16 @@ def check_capitalization(text: Annotated[str, Field(description="Estonian text."
     return _check_capitalization(text)
 
 
-# The one gate left. The fastText top-neighbour score is a proxy for "how
-# deep in the corpus does this compound sit", and it separates coinages
-# from real vocabulary only at the very bottom of its range. Calibrated
-# by running 64 attested compounds and 13 coinages through the production
-# model; the ones that pin the boundary are fixtures in
-# tests/test_familiarity.py. The lowest-scoring attested compound whose
-# top neighbour is a real word is `hinnakujundus` at 0.563, and the gate
-# sits just under it.
-#
-# It used to sit at 0.60, raised there to catch one coinage,
-# `toortõlkeoht` (0.571). That raise put the gate INSIDE the band where
-# ordinary Estonian lives (`hinnakujundus` 0.563, `kliendibaas` 0.566,
-# `katusekorter` 0.577, `klikkimismäär` 0.586, `koolitoit` 0.590,
-# `rehvivahetus` 0.596, `tervisetõend` 0.598, `müügilehter` 0.599), and
-# every one of them was reported to the caller as a suspected coinage.
-# Back under the floor it goes, and `toortõlkeoht` is a documented miss:
-# no threshold can hold it and release `hinnakujundus`, eight
-# thousandths away.
-_FAMILIARITY_SUSPECT_SCORE = 0.55
+# No verdict on invention is offered, only attestation. A fastText
+# similarity gate used to flag an unattested compound whose nearest real
+# neighbour scored under 0.55, as a likely coinage. Measured on ordinary
+# Estonian it was wrong nearly every time: `rendipäev` (0.5499) and
+# `rendiaeg` (0.539) among rental words, and in about 180,000 characters of
+# ERR news all 27 compounds it flagged, `maailmakord` (0.5498), `ohutase`
+# (0.541) and `sabotaažiakt` (0.456) among them. The coinages it was kept
+# for, `mõtteliin` (0.536) and `andmejanu` (0.547), score inside that
+# band, so no threshold holds them and releases the real words. The
+# neighbours stay in the output as context, not as evidence.
 
 # WordNet is a sqlite lookup per distinct compound lemma, and a 100,000
 # character document can hold hundreds. Cap it the way
@@ -4816,104 +4820,41 @@ def _looks_like_scrape_junk(word: str) -> bool:
     return any(ch.isupper() for ch in word[1:])
 
 
-def _familiarity_verdict(
-    in_vocab: bool,
-    top_score: float,
-    neighbours: list,
-    parts: list,
-    attested_elsewhere: bool = False,
-) -> tuple[bool, list[str], dict]:
-    """Decide whether a compound is a suspect coinage. Pure (no model I/O)
-    so the heuristic is unit-testable against captured fastText output
-    without loading the 33 MB model.
-
-    `neighbours` is a list of (word, score) pairs; `parts` is the input
-    compound's morphemes (Vabamorf root_tokens); `attested_elsewhere` is
-    true when a lexicon outside the embedding vocabulary (Estonian
-    WordNet, the legal terms-of-art list) carries the lemma. Returns
-    (is_suspect, reasons, neighbour_quality).
-
-    Three states, in order:
-
-    ATTESTED: in the 100K-word corpus vocabulary, or in WordNet, or a
-    known term of art. Real by definition, never suspect.
-
-    NO SIGNAL: out-of-vocabulary and the nearest neighbour is not a word:
-    fastText fell back to character n-grams and landed in the hub of
-    scrape-artifact tokens the compressed vocabulary carries. Nothing can
-    be concluded, in either direction, so nothing is claimed. This is the
-    branch that used to flag: a junk top neighbour was read as evidence of
-    invention, and it is not. Attested `lisakäive` (top neighbour
-    'kihtFliisidPluusidPüksid', 0.670) and coined `klõpsusild` (top
-    'pluusidPolosärgidPüksid', 0.656) are indistinguishable here: the
-    scores are a flat plateau, which is what a hub looks like from the
-    inside.
-
-    WEAK: out-of-vocabulary, the top neighbour IS a real word, and even
-    so the similarity is under the gate. The only configuration where the
-    model has something to say and what it says is bad.
-
-    Subword-echo overlap is COUNTED in the returned quality (the tool
-    shows the caller only its `signal`) but never triggers: real
-    sibling compounds share a head morpheme too (tervisekindlustus ↔
-    ravikindlustus). Nor does the junk RATIO over the neighbour tail: a
-    junky tail behind a real top neighbour describes how sparse that
-    corner of a 100K vocabulary is, not whether the word is real.
-    """
-    names = [n for n, _ in neighbours]
-    n = len(names)
-    junk = sum(1 for w in names if _looks_like_scrape_junk(w))
-    echoes = sum(
-        1 for w in names
-        if any(len(p) >= 4 and p in w.lower() for p in parts)
-    )
-    top_is_junk = bool(names) and _looks_like_scrape_junk(names[0])
-    quality = {
-        "neighbours": n,
-        "scrape_junk": junk,
-        "subword_echoes": echoes,
-        "signal": "none" if (not names or top_is_junk) else "usable",
-    }
-
-    if in_vocab or attested_elsewhere:
-        return False, [], quality
-    if quality["signal"] == "none":
-        return False, [], quality
-    if top_score < _FAMILIARITY_SUSPECT_SCORE:
-        return True, [
-            f"unattested (not in the corpus vocabulary, not in WordNet) and "
-            f"its nearest real neighbour is only {top_score:.3f} "
-            f"(< {_FAMILIARITY_SUSPECT_SCORE})"
-        ], quality
-    return False, [], quality
+def _neighbour_signal(neighbours: list) -> str:
+    """`neighbour_quality.signal` for an unattested compound's (word,
+    score) neighbours: "none" when there is no neighbour or the nearest is
+    scrape junk (fastText fell back to character n-grams and landed in the
+    hub of scrape-artifact tokens the compressed vocabulary carries, where
+    attested `lisakäive` and coined `klõpsusild` look the same), else
+    "usable". Pure, so it is tested without the model."""
+    if not neighbours or _looks_like_scrape_junk(neighbours[0][0]):
+        return "none"
+    return "usable"
 
 
 def _check_compound_familiarity(text: str, *, neighbours: bool = True) -> dict:
     """Attestation check for compound nouns, with the evidence attached.
 
     For each compound noun (Vabamorf root_tokens of length >= 2) in the
-    text, ask two lexicons whether the lemma is attested (the fastText
-    model's 100K-word corpus vocabulary and Estonian WordNet). An attested
-    compound is reported as attested, and its neighbours are not searched:
-    they cannot change the verdict. An unattested one carries its fastText
-    nearest neighbours, and is flagged only in the single
-    configuration where the model has something to say and what it says
-    is bad: its nearest neighbour is a real word and even that similarity
-    is under the gate. The decision lives in `_familiarity_verdict` (a
-    pure function, unit-tested without the model).
+    text, ask the lexicons whether the lemma is attested (the fastText
+    model's 100K-word corpus vocabulary, the compound lemmas of the 2
+    million word forms of the crawl behind it, Estonian WordNet and the
+    legal terms list). An attested compound carries no neighbours: there is
+    nothing for them to add. An unattested one carries its fastText
+    nearest neighbours as context. No verdict on invention is reached
+    (see the comment above _FAMILIARITY_WORDNET_CAP).
 
-    Output is *diagnostic*, not authoritative. Unattested is the normal
-    state for correct specialist vocabulary in a 100K-word vocabulary.
-    `lisakäive`, `klikkimismäär`, `koolitoit` and `rehvivahetus` are all
-    unattested here and all ordinary Estonian, so an unattested verdict
-    is never on its own a reason to rewrite anything.
+    Unattested stays common for correct but rarer vocabulary: `päevapakett`,
+    `rendiaeg` and `klikkimismäär` are on no list and are all ordinary
+    Estonian, so unattested is never on its own a reason to rewrite
+    anything.
 
     `neighbours=False` is check_domain_terms' path. That tool reads only
     attestation, so the fastText neighbour search, nearly all of the cost
-    (~0.15 s a compound), is skipped and no verdict is reached. Entries
-    carry no neighbours, and neighbour_quality only for a legal term
-    ({"legal_term": true}). Each compound carries `forms` instead: every
-    lemma reading and surface form the text has for it (see _word_forms).
+    (~0.15 s a compound), is skipped. Entries carry no neighbours, and
+    neighbour_quality only for a legal term ({"legal_term": true}). Each
+    compound carries `forms` instead: every lemma reading and surface form
+    the text has for it (see _word_forms).
     """
     _check_text(text)
     Text = _Text()
@@ -4921,11 +4862,10 @@ def _check_compound_familiarity(text: str, *, neighbours: bool = True) -> dict:
     t.tag_layer(["morph_analysis"])
     kv = _embeddings()
     vocab = kv.key_to_index
+    crawl = _crawl_compounds()
 
-    # WordNet is the second attestation source, and it carries compounds
-    # the pruned corpus vocabulary drops: `pilveteenus` (top neighbour
-    # 0.536, under the gate) and `katusekorter` are both in it, and both
-    # are ordinary Estonian. Checked on disk first, never downloaded;
+    # WordNet is the one attestation source edited by lexicographers rather
+    # than counted from a corpus. Checked on disk first, never downloaded;
     # see _wordnet_available. Absent, the tool still runs on corpus
     # evidence alone and says so in `wordnet_checked`.
     wn = None
@@ -4961,12 +4901,17 @@ def _check_compound_familiarity(text: str, *, neighbours: bool = True) -> dict:
         seen.add(lemma)
 
         in_vocab = lemma in vocab
+        # The word list of the whole crawl behind that vocabulary, not only
+        # its 100,000 commonest forms: about 250,000 compound lemmas,
+        # among them the ordinary words the model's own vocabulary drops
+        # (`rendipäev`, `lisakäive`, `koolitoit`).
+        in_crawl = lemma in crawl
 
-        # Second attestation source. Specialised legal compounds
+        # More attestation sources. Specialised legal compounds
         # (õigussuhe, solidaarvõlgnik, abieluvaraleping) are OOV in the
-        # general-web fastText vocab and used to be false-flagged as
-        # coinages (~15% of legal compounds); a known term of art is real
-        # by definition, and so is a WordNet lemma. Both are marked for
+        # general-web fastText vocab (~15% of legal compounds); a known
+        # term of art is real by definition, and so is a WordNet lemma.
+        # Both are marked for
         # every hit, because the caller wants to know which lexicon
         # vouched for the word: WordNet in `in_wordnet`, the legal list in
         # `neighbour_quality.legal_term`.
@@ -4978,25 +4923,15 @@ def _check_compound_familiarity(text: str, *, neighbours: bool = True) -> dict:
                 in_wordnet = bool(wn[lemma])
             except Exception:
                 in_wordnet = None
-        attested = bool(in_vocab or in_wordnet or legal_term)
+        attested = bool(in_vocab or in_crawl or in_wordnet or legal_term)
 
-        # Attested ends the verdict, so the neighbours of an attested
-        # lemma could only be shown, never weighed: the search runs for
-        # unattested lemmas only.
+        # The search runs for unattested lemmas only: an attested one is
+        # settled, and its neighbours would only cost time and tokens.
         search = neighbours and not attested
         try:
-            nearest = kv.most_similar(lemma, topn=8) if search else []
+            nearest = kv.most_similar(lemma, topn=5) if search else []
         except KeyError:
             nearest = []
-        top_score = float(nearest[0][1]) if nearest else 0.0
-
-        # Verdict (pure, see _familiarity_verdict): attested lemmas pass;
-        # an unattested one is flagged only when its nearest neighbour is
-        # a real word and that similarity is still under the gate.
-        is_suspect, _, quality = _familiarity_verdict(
-            in_vocab, top_score, nearest, parts,
-            attested_elsewhere=bool(in_wordnet) or legal_term,
-        )
 
         entry = {
             "word": span.text,
@@ -5004,18 +4939,18 @@ def _check_compound_familiarity(text: str, *, neighbours: bool = True) -> dict:
             "parts": parts,
             "position": span.start,
             "in_vocab": in_vocab,
+            "in_crawl": in_crawl,
             "in_wordnet": in_wordnet,
             "attested": attested,
         }
         if search:
             entry["neighbours"] = [
                 {"word": n, "score": round(float(s), 3)}
-                for n, s in nearest[:5]
+                for n, s in nearest
             ]
-            entry["neighbour_quality"] = {"signal": quality["signal"]}
+            entry["neighbour_quality"] = {"signal": _neighbour_signal(nearest)}
         if legal_term:
             entry.setdefault("neighbour_quality", {})["legal_term"] = True
-        entry["is_suspect"] = is_suspect
         compounds.append(entry)
 
     glossary = _domain_glossary_or_empty()
@@ -5025,13 +4960,11 @@ def _check_compound_familiarity(text: str, *, neighbours: bool = True) -> dict:
         if not neighbours:
             c["forms"] = sorted(forms)
 
-    suspects = [c["lemma"] for c in compounds if c["is_suspect"]]
     unattested = [c for c in compounds if not c["attested"]]
     listed = sum(1 for c in unattested if c.get("in_domain_glossary"))
 
     result = {
         "compounds_analysed": len(compounds),
-        "suspect_compounds": suspects,
         "unattested_compounds": [c["lemma"] for c in unattested],
         "wordnet_checked": wn is not None,
         "all_compounds": compounds,
@@ -5039,8 +4972,6 @@ def _check_compound_familiarity(text: str, *, neighbours: bool = True) -> dict:
             (f"Tuvastati {len(compounds)} liitsõnanimisõna; "
              f"{len(unattested)} neist ei leidu ei sõnavaras ega "
              f"tesauruses (oskus- ja uudissõnade puhul on see tavaline)."
-             + (f" {len(suspects)} juhul on ka lähinaaber nõrk ja tasub "
-                f"üle vaadata." if suspects else "")
              + (f" Sõnavarast ja tesaurusest puuduvatest on {listed} "
                 f"valdkonna sõnastikus." if listed else ""))
             if compounds else "Liitsõnanimisõnu analüüsiks ei leitud."
@@ -5051,12 +4982,12 @@ def _check_compound_familiarity(text: str, *, neighbours: bool = True) -> dict:
     if any(c["in_wordnet"] is None and not c["attested"] for c in compounds):
         result["note"] = (
             "WordNet was unavailable (`wordnet_checked: false`), so "
-            "`attested` rests on the corpus vocabulary and the legal terms "
+            "`attested` rests on the corpus word lists and the legal terms "
             "list alone." if wn is None else
             "Where `in_wordnet` is null, WordNet was not asked (it is asked "
             f"about the first {_FAMILIARITY_WORDNET_CAP} compounds only) or "
             "the lookup failed, so `attested` there rests on the corpus "
-            "vocabulary and the legal terms list alone.")
+            "word lists and the legal terms list alone.")
     return result
 
 
@@ -5072,18 +5003,21 @@ def check_compound_familiarity(text: Annotated[str, Field(description="Estonian 
     coined.
 
     A compound is `attested` when its lemma is in the fastText 100K-word
-    corpus vocabulary (`in_vocab`), Estonian WordNet (`in_wordnet`) or the
-    legal terms list (`neighbour_quality.legal_term`). Read `attested` first:
-    false is normal for correct specialist words, not evidence of invention,
-    and never on its own a reason to rewrite.
+    corpus vocabulary (`in_vocab`), the 2 million commonest word forms of
+    the web crawl behind it (`in_crawl`; each seen 10 or more times in about
+    843 million tokens), Estonian WordNet (`in_wordnet`) or the legal terms
+    list (`neighbour_quality.legal_term`). Attested means in use, not good
+    Estonian: a calque (`mõtteliin`) or a stilted compound passes (check
+    register with check_officialese). False says only that no list has it:
+    normal for correct but rarer words (`päevapakett`, `rendiaeg`), not
+    evidence of invention, and never on its own a reason to rewrite or to
+    report the word as unknown. For a compound you coined, it is a prompt
+    to ask whether an established word says the same.
 
-    `is_suspect` is narrow: unattested, and the nearest neighbour is a real
-    word scoring under 0.55 (`mõtteliin`). Judge a flag from `neighbours`
-    (unattested entries only): coherent related words mean the word is
-    real. `neighbour_quality.signal: "none"`: the nearest neighbour is
-    scrape junk, so there is no verdict. Recall is low on purpose: some
-    coinages pass, and so does any stilted compound (check register with
-    check_officialese).
+    There is no verdict on invention: real compounds score as low against
+    their nearest neighbours as coinages do. `neighbours` (unattested
+    entries only) are context; `neighbour_quality.signal: "none"` means the
+    nearest is scrape junk.
 
     `in_domain_glossary: true` (only with a server glossary): the
     organisation's own word, so treat it as real. For your own glossary use
@@ -5253,13 +5187,9 @@ def _word_forms(span) -> set[str]:
 
 def _domain_mark(compound: dict, forms: set[str], glossary: frozenset[str]) -> dict:
     """Stamp `in_domain_glossary` on a compound, only when a glossary is
-    loaded, so output without one stays exactly as it was. A listed
-    compound is the organisation's own word, so it is never `is_suspect`."""
+    loaded, so output without one stays exactly as it was."""
     if glossary:
-        listed = not forms.isdisjoint(glossary)
-        compound["in_domain_glossary"] = listed
-        if listed and compound.get("is_suspect"):
-            compound["is_suspect"] = False
+        compound["in_domain_glossary"] = not forms.isdisjoint(glossary)
     return compound
 
 

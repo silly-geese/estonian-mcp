@@ -1198,47 +1198,6 @@ def term_consistency() -> None:
           f"the {cap} most frequent" in desc, desc[:160])
 
 
-def familiarity_junk_neighbourhood() -> None:
-    """A junk neighbourhood is no evidence, in either direction. Captured
-    production fastText data."""
-    print("familiarity: junk neighbourhood carries no verdict")
-
-    # pildiandmestik: ordinary compound, top neighbour is its own head at
-    # 0.71, but 5/8 of the tail is scrape junk. Must NOT flag.
-    is_suspect, reasons, q = server._familiarity_verdict(
-        False, 0.71, [
-            ("andmestik", 0.71), ("andmestiku", 0.59), ("juhtmestik", 0.526),
-            ("graafikaKunst", 0.506), ("kunstitarbedMõõdutabelidTellimise", 0.496),
-            ("ÜhisgümnaasiumKudumidPolosärgidPüksid", 0.49),
-            ("ErakoolKudumidPolosärgidPluusid", 0.48),
-            ("kihtFliisidPluusidPüksid", 0.47),
-        ], ["pildi", "andmestik"])
-    check("pildiandmestik not flagged (real top neighbour vouches)",
-          is_suspect is False, str(reasons))
-    check("pildiandmestik: junk tail still counted",
-          q["scrape_junk"] == 5 and q["signal"] == "usable", str(q))
-
-    # sisuaudit: top neighbour is ITSELF junk. This case used to flag:
-    # the junk tail was treated as decisive whenever the top neighbour was
-    # junk too. It is not decisive. `lisakäive` and `otsingureklaam`, both
-    # ordinary business Estonian, have exactly this shape at exactly this
-    # score, and so does the coinage `klõpsusild`. When fastText falls
-    # back to n-grams and lands in a hub of scrape tokens it has told us
-    # nothing, so nothing is claimed.
-    is_suspect, reasons, q = server._familiarity_verdict(
-        False, 0.605, [
-            ("ÜhisgümnaasiumKudumidPolosärgidPüksid", 0.605),
-            ("põhjalTripAdvisori", 0.603), ("terviktekstRedaktsiooni", 0.603),
-            ("SOTSIAALMEEDIASMOBIILIRAKENDUS", 0.598),
-            ("ErakoolKudumidPolosärgidPluusid", 0.595),
-            ("kihtFliisidPluusidPüksid", 0.59),
-            ("graafikaKunst", 0.588), ("PortaalUudised", 0.585),
-        ], ["sisu", "audit"])
-    check("sisuaudit not flagged (top neighbour is junk, no signal)",
-          is_suspect is False, str(reasons))
-    check("sisuaudit: signal reported as none", q["signal"] == "none", str(q))
-
-
 impersonal_voice_corrections()
 officialese_separation()
 officialese_lexicons()
@@ -1258,7 +1217,6 @@ calque_review_linear_time()
 kusin_review_quiet_and_flags()
 officialese_linear_time()
 term_consistency()
-familiarity_junk_neighbourhood()
 
 if failures:
     print(f"\n{len(failures)} failure(s):")

@@ -94,8 +94,8 @@ CALLS: list[tuple[str, dict]] = [
     ("check_redundancy", {"text": "Samuti ka."}),
     ("check_object_case", {"text": "Ma ei näen koera."}),
     ("check_abbreviation_hyphenation", {"text": "OÜle tuleb abi."}),
-    ("check_compound_familiarity", {"text": "See on mõtteliin."}),
-    ("check_domain_terms", {"text": "See on mõtteliin."}),
+    ("check_compound_familiarity", {"text": "See on andmejanu."}),
+    ("check_domain_terms", {"text": "See on andmejanu."}),
     ("check_domain_terms", {"text": "Vagunisõit ja vagunireisitabel.",
                             "glossary": ["vagunireis"]}),  # suggestions
     ("check_hyphenation", {"word": "koerad"}),

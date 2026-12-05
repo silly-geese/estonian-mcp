@@ -64,6 +64,31 @@ md5sum .context/models/fasttext-et-medium    # update Dockerfile + CI hash
 
 Then bump the MD5 in `Dockerfile` and `.github/workflows/ci.yml`.
 
+## `build_crawl_compounds.py`
+
+Builds `data/crawl_compounds.txt.gz`, the compound noun lemmas that
+`check_compound_familiarity` and `check_domain_terms` count as attested
+(`in_crawl`). The shipped fastText model keeps the 100,000 most frequent
+word forms; the original cc.et.300 model lists 2,000,000, each seen at
+least 10 times in about 843 million tokens. The script reads that word
+list from the start of `cc.et.300.bin.gz`, streaming the download only
+until the list ends (a few minutes; the 4.5 GB of vectors after it are
+never fetched), lemmatises every form with Vabamorf, and keeps the lemmas
+of compound nouns.
+
+```sh
+uv run python scripts/build_crawl_compounds.py
+```
+
+With `.context/models/cc.et.300.bin.gz` on disk (from `build_fasttext.py`)
+it reads that instead. `--save-words FILE` keeps the word list as
+`word<TAB>count` lines and `--words FILE` rebuilds from it without the
+download. Lemmatising takes about 10 minutes.
+
+The build is deterministic: the same word list and the locked estnltk
+give the same list. The shipped file, built with estnltk 1.7.5, holds
+252,246 lemmas in 1,017,018 bytes, sha256 `238a1f87e7b733cd10b3d8fb1a3eec8d76a5506c185f1d5da7c4615997314ef9`.
+
 ## `build_legal_collocations.py`
 
 Builds the legal-Estonian collocation / frequency index behind the
@@ -177,5 +202,6 @@ detector/lookup tools.
 ## License
 
 cc.et.300 is CC-BY-SA-3.0 (Grave et al., LREC 2018). The compressed
-artifact this script produces inherits CC-BY-SA-3.0. See
+model `build_fasttext.py` produces and the compound list
+`build_crawl_compounds.py` produces both inherit CC-BY-SA-3.0. See
 [`NOTICE`](../NOTICE) for attribution.
