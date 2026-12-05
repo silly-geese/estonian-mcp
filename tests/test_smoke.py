@@ -310,24 +310,21 @@ check("numbers every issue has rule_estonian",
       all(i.get("rule_estonian") for i in r["issues"]))
 
 print("check_compound_familiarity")
-# mõtteliin = literal calque from English "train of thought"; real
-# Estonian is mõttekäik. OOV in our 100K-vocab medium model, top
-# similarity ~0.536: exactly the AI failure mode this tool catches.
+# andmejanu: a coinage ("data thirst") on no list. Reported unattested,
+# with its neighbours, and nothing more: no verdict on invention is
+# offered (tests/test_familiarity.py).
 r = server.check_compound_familiarity(
-    "See on mõtteliin, mis viib eesmärgini."
+    "Meil on suur andmejanu, mis viib eesmärgini."
 )
-check("mõtteliin analysed as compound",
-      any(c["lemma"] == "mõtteliin" for c in r["all_compounds"]),
+check("andmejanu analysed as compound",
+      any(c["lemma"] == "andmejanu" for c in r["all_compounds"]),
       str([c["lemma"] for c in r["all_compounds"]]))
-check("mõtteliin flagged as suspect",
-      any(c["lemma"] == "mõtteliin" and c["is_suspect"] for c in r["all_compounds"]),
-      str(r["suspect_compounds"]))
 check("wordnet_checked reported", isinstance(r["wordnet_checked"], bool),
       str(r.get("wordnet_checked")))
-check("suspect_compounds lists the lemma", r["suspect_compounds"] == ["mõtteliin"],
-      str(r["suspect_compounds"]))
-check("unattested_compounds lists the lemma", r["unattested_compounds"] == ["mõtteliin"],
+check("unattested_compounds lists the lemma", r["unattested_compounds"] == ["andmejanu"],
       str(r["unattested_compounds"]))
+check("no verdict on invention", "suspect_compounds" not in r
+      and all("is_suspect" not in c for c in r["all_compounds"]), str(r))
 check("the input is not echoed", "text" not in r, str(sorted(r)))
 # A note only says WordNet gave no answer for an unattested compound, so
 # where WordNet is installed there is none here; where it is not, there is.
@@ -336,15 +333,17 @@ if r["wordnet_checked"]:
 else:
     check("WordNet unavailable: a note says so",
           "WordNet was unavailable" in (r.get("note") or ""), str(r.get("note")))
-mt = next((c for c in r["all_compounds"] if c["lemma"] == "mõtteliin"), {})
+mt = next((c for c in r["all_compounds"] if c["lemma"] == "andmejanu"), {})
 check("no keys that repeat neighbours[0] or the gate",
       mt and not {"top_score", "top_neighbour", "reasons"} & set(mt), str(mt))
 check("neighbour_quality carries only the signal",
       mt.get("neighbour_quality") == {"signal": "usable"}, str(mt))
+check("every list is reported", mt.get("in_vocab") is False
+      and mt.get("in_crawl") is False and "in_wordnet" in mt, str(mt))
 _cap = server._FAMILIARITY_WORDNET_CAP
 server._FAMILIARITY_WORDNET_CAP = 0
 try:
-    r = server.check_compound_familiarity("See on mõtteliin.")
+    r = server.check_compound_familiarity("See on andmejanu.")
     check("an unconsulted WordNet is noted",
           ("`in_wordnet` is null" if r["wordnet_checked"] else "WordNet was unavailable")
           in (r.get("note") or ""), str(r.get("note")))
@@ -356,7 +355,7 @@ finally:
 _wn = server._wordnet_available
 server._wordnet_available = lambda: False
 try:
-    r = server.check_compound_familiarity("See on mõtteliin.")
+    r = server.check_compound_familiarity("See on andmejanu.")
     check("WordNet off: the note says it was unavailable",
           r["wordnet_checked"] is False
           and "WordNet was unavailable" in (r.get("note") or ""), str(r.get("note")))
@@ -366,46 +365,57 @@ finally:
     server._wordnet_available = _wn
 r = server.check_compound_familiarity("Käisin raamatukogus ja koolimajas.")
 check("real compounds analysed", r["compounds_analysed"] == 2)
-check("real compounds NOT suspect", len(r["suspect_compounds"]) == 0,
-      str(r["suspect_compounds"]))
+check("real compounds attested", r["unattested_compounds"] == [],
+      str(r["unattested_compounds"]))
+check("and in the crawl list too", all(c["in_crawl"] for c in r["all_compounds"]),
+      str(r["all_compounds"]))
 check("attested compounds carry no neighbours",
       all("neighbours" not in c and "neighbour_quality" not in c
           for c in r["all_compounds"]), str(r["all_compounds"]))
-# Regression, the false positives that cost the gate its credibility:
-# `lisakäive` (junk top neighbour at 0.670) and `klikkimismäär` (clean
-# neighbourhood, 0.586) are both ordinary business Estonian and both were
-# reported to a client as invented compounds. Neither may flag. They stay
-# unattested, because no 100K-word vocabulary holds them, which is
-# exactly the distinction the output now draws.
+# Ordinary Estonian that clients were told was invented: `rendipäev` (its
+# nearest neighbour scored 0.5499 against the 0.55 gate), `lisakäive` and
+# `klikkimismäär` (0.6.1). The 100K-word vocabulary holds none of them.
+# The crawl list attests the first two; the others are on no list, and
+# unattested is all the output says about them.
 r = server.check_compound_familiarity(
-    "Kampaania tõi lisakäive ja klikkimismäär kasvas."
+    "Kampaania tõi lisakäive ja klikkimismäär kasvas. "
+    "Rendipäev maksab 50 eurot ja päevapakett 80."
 )
-for lemma in ("lisakäive", "klikkimismäär"):
-    c = next((x for x in r["all_compounds"] if x["lemma"] == lemma), None)
-    check(f"{lemma} analysed", c is not None,
-          str([x["lemma"] for x in r["all_compounds"]]))
-    if c:
-        check(f"{lemma} NOT flagged suspect", c["is_suspect"] is False, str(c))
-        check(f"{lemma} reported unattested", c["attested"] is False, str(c))
-check("unattested_compounds lists both lemmas",
-      r["unattested_compounds"] == ["lisakäive", "klikkimismäär"], str(r["unattested_compounds"]))
-check("suspect_compounds empty", r["suspect_compounds"] == [],
-      str(r["suspect_compounds"]))
-# `lisakäive`'s nearest neighbour is a scrape-artifact token, so the
+by_lemma = {c["lemma"]: c for c in r["all_compounds"]}
+for lemma in ("lisakäive", "rendipäev"):
+    c = by_lemma.get(lemma)
+    check(f"{lemma} attested by the crawl list",
+          c is not None and c["in_vocab"] is False and c["in_crawl"] is True
+          and c["attested"] is True and "neighbours" not in c, str(c))
+for lemma in ("klikkimismäär", "päevapakett"):
+    c = by_lemma.get(lemma)
+    check(f"{lemma} reported unattested, with neighbours",
+          c is not None and c["in_crawl"] is False and c["attested"] is False
+          and len(c.get("neighbours", [])) == 5, str(c))
+check("unattested_compounds lists only those",
+      r["unattested_compounds"] == ["klikkimismäär", "päevapakett"],
+      str(r["unattested_compounds"]))
+check("no verdict on invention", "suspect_compounds" not in r
+      and all("is_suspect" not in c for c in r["all_compounds"]), str(r))
+check("the summary claims nothing beyond attestation",
+      "lähinaaber" not in r["summary_estonian"], r["summary_estonian"])
+# Attested means in use, not good Estonian: the calque `mõtteliin` (from
+# "train of thought"; Estonian says mõttekäik) is in the crawl list.
+r = server.check_compound_familiarity("See on mõtteliin.")
+c = next((x for x in r["all_compounds"] if x["lemma"] == "mõtteliin"), None)
+check("a calque in use is attested", c is not None and c["in_crawl"] is True
+      and c["attested"] is True, str(c))
+# `klõpsusild`'s nearest neighbour is a scrape-artifact token, so the
 # similarity score means nothing and the tool says so rather than
 # guessing.
-lk = next((x for x in r["all_compounds"] if x["lemma"] == "lisakäive"), None)
-if lk:
-    check("lisakäive: signal reported as none",
-          lk["neighbour_quality"]["signal"] == "none", str(lk))
-# Documented miss: 'toortõlkeoht' (0.571) sits inside the band attested
-# compounds occupy (`hinnakujundus` is 0.563), so it passes. Catching it
-# is what put the gate at 0.60 and swept in ordinary Estonian with it.
+r = server.check_compound_familiarity("See on klõpsusild.")
+ks = next((x for x in r["all_compounds"] if x["lemma"] == "klõpsusild"), None)
+check("klõpsusild: signal reported as none",
+      ks is not None and ks.get("neighbour_quality") == {"signal": "none"}, str(ks))
 r = server.check_compound_familiarity("See on tõsine toortõlkeoht.")
 tt = next((c for c in r["all_compounds"] if c["lemma"] == "toortõlkeoht"), None)
 check("toortõlkeoht analysed", tt is not None, str([c["lemma"] for c in r["all_compounds"]]))
 if tt:
-    check("toortõlkeoht is a documented miss", tt["is_suspect"] is False, str(tt))
     check("toortõlkeoht reported unattested", tt["attested"] is False, str(tt))
     check("toortõlkeoht has neighbour_quality",
           isinstance(tt.get("neighbour_quality"), dict)
@@ -414,25 +424,24 @@ if tt:
           str(tt))
 r = server.check_compound_familiarity("Eile käisin poes ja ostsin leiba.")
 check("no compounds → empty analysis", r["compounds_analysed"] == 0)
-# Legal de-noise: solidaarvõlgnik is a real legal term that used to
-# false-flag as a coinage (OOV in the general-web fastText vocab). The
-# terms-of-art list must suppress that.
+# solidaarvõlgnik is a legal term of art, outside the fastText vocabulary;
+# the terms-of-art list marks it.
 r = server.check_compound_familiarity("Vastutab solidaarvõlgnik.")
 sv = next((c for c in r["all_compounds"] if c["lemma"] == "solidaarvõlgnik"), None)
 check("legal term solidaarvõlgnik analysed", sv is not None,
       str([c["lemma"] for c in r["all_compounds"]]))
 if sv:
-    check("legal term NOT flagged suspect", sv["is_suspect"] is False, str(sv))
+    check("legal term attested", sv["attested"] is True, str(sv))
     check("legal de-noise marked in quality",
           sv.get("neighbour_quality", {}).get("legal_term") is True, str(sv))
     check("an attested legal term keeps only that marker",
           sv.get("neighbour_quality") == {"legal_term": True} and "neighbours" not in sv,
           str(sv))
 r = server.check_compound_familiarity(
-    "See on mõtteliin."
+    "See on andmejanu."
 )
 for c in r["all_compounds"]:
-    if c["lemma"] == "mõtteliin":
+    if c["lemma"] == "andmejanu":
         check("neighbours list populated", len(c["neighbours"]) > 0, str(c))
         check("neighbour score is float", isinstance(c["neighbours"][0]["score"], float))
         break

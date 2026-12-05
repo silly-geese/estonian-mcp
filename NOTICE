@@ -52,6 +52,17 @@ The rest of estonian-mcp (source code, server.py, etc.) stays under
 Apache-2.0; the share-alike obligation applies only to the embeddings
 file itself.
 
+This product also bundles a list of Estonian compound noun lemmas
+(data/crawl_compounds.txt.gz, about 250,000 lemmas) used by
+check_compound_familiarity and check_domain_terms. It was derived from
+the word list of the same cc.et.300 model (its 2,000,000 word forms),
+lemmatised with Vabamorf by scripts/build_crawl_compounds.py, and like
+the model it is licensed under CC-BY-SA-3.0, with attribution to
+Grave et al. (above). Anyone redistributing it or a list derived from
+it must preserve attribution and apply share-alike to that list; the
+obligation applies to the list only, not to estonian-mcp's Apache-2.0
+source code.
+
 This product bundles a legal-Estonian collocation index
 (data/legal_collocations.json.gz) used by the common_legal_usage tool.
 The SHIPPED index contains only aggregate collocation/frequency

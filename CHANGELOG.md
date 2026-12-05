@@ -7,6 +7,39 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-05
+
+Ordinary Estonian compounds are no longer reported as unknown or likely
+invented. `check_compound_familiarity` and `check_domain_terms` check a
+compound against the word list of the whole web crawl behind the
+fastText model, not only its 100,000 commonest forms, and the similarity
+verdict that called real words coinages is gone.
+
+### Added
+
+- **A fourth attestation source, the compounds of the crawl
+  (`in_crawl`).** The fastText model keeps the 100,000 most frequent word
+  forms of its corpus of about 843 million tokens, and a form needs about
+  490 occurrences to be among them, so much ordinary Estonian was
+  unattested: `rendipäev`, `lisakäive`, `koolitoit`, `hinnakujundus`. The
+  original cc.et.300 model lists 2 million forms, each seen at least 10
+  times. `data/crawl_compounds.txt.gz` (1 MB, 252,246 lemmas) holds
+  every compound noun among them, lemmatised with Vabamorf, and
+  `scripts/build_crawl_compounds.py` rebuilds it. On the ERR sample
+  below, the share of compounds on no list falls from 47% to 16%; of
+  36 everyday rental compounds, from 30 to 12. Attested means in
+  use, not good Estonian: the calque `mõtteliin` is in the crawl, while
+  `päevapakett` and `rendiaeg` are still on no list. The list is
+  CC-BY-SA-3.0, like the model (see NOTICE), and takes about 24 MB of
+  the server's memory.
+
+### Changed
+
+- **`check_domain_terms` reports fewer compounds.** A compound the crawl
+  list attests is no longer reported, as one in the 100K vocabulary or
+  WordNet never was. Compounds on no list, such as `vagunisõit`, still
+  are.
+
 ### Removed
 
 - **Python 3.11.0 to 3.11.4.** `requires-python` is now
@@ -18,9 +51,28 @@ versions follow [Semantic Versioning](https://semver.org/).
   Soup Sieve 4.1 but left 3.11.0 to 3.11.4 on 2.10. The container image
   (Python 3.13), the hosted server and CI are on 4.1 and do not change.
   The lock drops Soup Sieve 2.10 and nothing else moves.
+- **`is_suspect` and `suspect_compounds` (`check_compound_familiarity`).**
+  See Fixed. `attested`, `unattested_compounds`, `neighbours` and
+  `neighbour_quality` are unchanged, and the summary drops its sentence
+  about weak neighbours.
 
 ### Fixed
 
+- **`check_compound_familiarity` no longer marks ordinary Estonian as a
+  likely coinage.** An agent checking Estonian copy was told `rendipäev`
+  was suspect: its nearest fastText neighbour scored 0.5499, under the
+  0.55 gate. The gate was kept to catch coined compounds, so it was
+  measured on native text. In about 180,000 characters of ERR news it
+  flagged 27 compounds, every one from a published article and most of
+  them everyday words (`maailmakord`, `maailmarahu`, `ohutase`,
+  `eetriaeg`, `välilava`, `frantsiisitasu`, `liitlassuhe`, `patiseis`),
+  some scoring as low as 0.456 (`sabotaažiakt`); among everyday rental
+  words it also flagged `rendiaeg` (0.539). The two coinages it caught,
+  `mõtteliin` (0.536) and `andmejanu` (0.547), score inside that band,
+  so no threshold holds them and releases the real words. The tool now
+  reports attestation and the neighbours, and offers no verdict on
+  invention. Its description and the skill also say that unattested
+  (`päevapakett` is) is no reason to report a word as unknown.
 - **`scripts/fetch_resources.py` no longer crashes when the fastText
   path is a directory.** It stopped with `IsADirectoryError` while
   checking the existing file; it now reports that the path is not a

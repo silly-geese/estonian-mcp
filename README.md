@@ -99,7 +99,7 @@ of images is not one, however natural it sounds in ML jargon).
 | `check_redundancy(text)` | Pleonasm check, flags semantic doubling like `samuti ka` (also+also), `kõige optimaalsem` (most+optimal), and fixed redundant phrases |
 | `check_object_case(text)` | Käändeõpetus, flags direct-object case errors under negation and after partitive-only verbs (armastama, vihkama, vajama, …), and verb government: `teavitama` takes the person in the partitive, `teatama` in the allative (`teavitas politseile` → `teavitas politseid` or `teatas politseile`; `kahtlasest tegevusest teavitamine Rahapesu Andmebüroole` → `teatamine`) |
 | `check_abbreviation_hyphenation(text)` | Lühendiortograafia, flags an ending that starts with l written straight onto an all-capital abbreviation (`OÜle` → `OÜ-le`, `THIl` → `THI-l`), where EKI finds the hyphen clearer; a letter whose name ends in a consonant also gets the stem vowel (`ASle` → `AS-ile`). Other hyphenless forms (`ELi`, `APIga`, `MCPst`) are as correct as the hyphenated ones and are not flagged, and chloride formulas (`HCl`) are not abbreviations |
-| `check_compound_familiarity(text)` | Attestation check, for each compound noun, reports whether the lemma is in the corpus vocabulary, Estonian WordNet or the legal terms list, and returns the top fastText neighbours of each unattested one. Unattested is ordinary for specialist vocabulary and is not a rewrite signal; the narrow `is_suspect` flag needs an unattested lemma whose nearest real neighbour is still under 0.55 (`mõtteliin`-style translationese, literal English "train of thought" → real Estonian is `mõttekäik`). With a server glossary, each compound also carries `in_domain_glossary` |
+| `check_compound_familiarity(text)` | Attestation check, for each compound noun, reports whether the lemma is in the fastText model's 100K-word vocabulary, the compound lemmas of the 2 million word forms of the web crawl behind it (`in_crawl`), Estonian WordNet or the legal terms list, and returns the top fastText neighbours of each unattested one. Attested means in use, not good Estonian: the calque `mõtteliin` (literal English "train of thought" for `mõttekäik`) is in the crawl. Unattested is ordinary for correct but rarer words (`päevapakett`, `rendiaeg`) and is not a rewrite signal. No verdict on invention is offered: real compounds score as low against their neighbours as coinages do. With a server glossary, each compound also carries `in_domain_glossary` |
 | `check_domain_terms(text, glossary?, suggest_cutoff?)` | Domain-glossary check, for Estonian written about an organisation's own systems, where a compound should be the organisation's term or the thing's identifier. Reports compounds that are unattested AND not on the operator's glossary or identifier list (see [Domain glossary](#domain-glossary-optional)): not the organisation's word, though not necessarily coined, since much ordinary Estonian is unattested, each with up to three glossary terms *spelled alike* (look-alikes, not synonyms) and the glossary term it is built on, if any (`vagunireisitabel` on `vagunireis`). The hosted server has no glossary of its own: pass your terms in `glossary` (up to 1,000), used for that call only |
 | `check_capitalization(text)` | Algustäheortograafia check, flags wrongly capitalized weekdays, months, nationalities, and language/culture adjectives per EKI's Reeglid |
 | `check_compounds(text)` | Liitsõnaõigekiri, flags common AI-generated splits of words that should be a single compound (`kooli maja` → `koolimaja`) |
@@ -583,6 +583,12 @@ Terms of service for the hosted endpoint: [TERMS.md](TERMS.md).
   `check_compound_familiarity` and `check_domain_terms` is a ~33 MB compressed resource with a
   100K-word vocabulary (built locally from Facebook's cc.et.300 via
   compress-fasttext, CC-BY-SA-3.0; see [NOTICE](NOTICE)).
+- `check_compound_familiarity` and `check_domain_terms` also read a
+  bundled list of about 250,000 compound lemmas
+  (`data/crawl_compounds.txt.gz`, 1 MB): every compound noun among the 2
+  million word forms of cc.et.300's word list, lemmatised with Vabamorf
+  (CC-BY-SA-3.0, like the model). `scripts/build_crawl_compounds.py`
+  rebuilds it.
 - `common_legal_usage` reads a bundled index of five Riigi Teataja
   codes (`data/legal_collocations.json.gz`). To cover more acts, build
   one with `scripts/build_legal_collocations.py` (see
@@ -655,10 +661,12 @@ Apache-2.0 code:
 - **EstNLTK**, dual-licensed GPL-2.0 OR Apache-2.0 (we use Apache-2.0).
 - **Vabamorf** analyzer, LGPL-2.1 with a separate commercial-use license.
 - **Estonian fastText** model (`find_related_words`,
-  `check_compound_familiarity`, `check_domain_terms`), CC-BY-SA-3.0.
+  `check_compound_familiarity`, `check_domain_terms`), CC-BY-SA-3.0, and
+  the compound list derived from its word list
+  (`data/crawl_compounds.txt.gz`), CC-BY-SA-3.0.
 - **Estonian Wordnet** (`synonyms`), CC-BY-SA-4.0.
 
-The CC-BY-SA model + Wordnet data carry share-alike obligations on
-those files when you redistribute them (the Docker image includes
-both). See [NOTICE](NOTICE) for full attribution and redistribution
+The CC-BY-SA model, compound list and Wordnet data carry share-alike
+obligations on those files when you redistribute them (the Docker image
+includes all three, and the compound list is in this repository). See [NOTICE](NOTICE) for full attribution and redistribution
 terms.

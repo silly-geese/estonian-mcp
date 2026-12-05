@@ -41,10 +41,10 @@ def check(label: str, cond: bool, detail: str = "") -> None:
         print(f"  FAIL {label} {detail}")
 
 
-def compound(lemma: str, attested: bool, forms=(), parts=(), suspect=False) -> dict:
+def compound(lemma: str, attested: bool, forms=(), parts=()) -> dict:
     return {"word": lemma, "lemma": lemma, "position": 0, "attested": attested,
             "in_wordnet": False, "forms": sorted({lemma, *forms}),
-            "parts": list(parts), "is_suspect": suspect}
+            "parts": list(parts)}
 
 
 def reset(**env: str | None) -> None:
@@ -88,9 +88,6 @@ def the_stamp() -> None:
     # Vabamorf's FIRST reading of `ladustamiskohad` is `ladustamiskoha`.
     c = server._domain_mark(compound("ladustamiskoha", False), {"ladustamiskoha", "ladustamiskoht", "ladustamiskohad"}, GLOSSARY)
     check("a later lemma reading counts", c.get("in_domain_glossary") is True, str(c))
-    c = compound("vagunireis", False, suspect=True)
-    server._domain_mark(c, {"vagunireis"}, GLOSSARY)
-    check("a listed compound is never suspect", c["is_suspect"] is False, str(c))
 
 
 def the_decision() -> None:
@@ -520,7 +517,7 @@ def the_schema() -> None:
 def end_to_end() -> None:
     print("end to end, through the real tools (needs the resources)")
     reset()
-    plain = server._check_compound_familiarity("Vagunireisi andmed ja mõtteliin.")
+    plain = server._check_compound_familiarity("Vagunireisi andmed ja andmejanu.")
     check("no glossary: check_compound_familiarity has no new keys",
           all("in_domain_glossary" not in c and "forms" not in c for c in plain["all_compounds"]),
           str(plain["all_compounds"]))
@@ -553,7 +550,7 @@ def end_to_end() -> None:
     reset()
     tc_plain = server.check_term_consistency("Andmestik ja teadusandmestik.")
     reset(**{GLOSSARY_ENV: "/nonexistent/terms.txt"})
-    fam = server.check_compound_familiarity("Vagunireisi andmed ja mõtteliin.")
+    fam = server.check_compound_familiarity("Vagunireisi andmed ja andmejanu.")
     check("a bad path leaves check_compound_familiarity as it was", fam == plain, "output differs")
     check("and check_term_consistency",
           server.check_term_consistency("Andmestik ja teadusandmestik.") == tc_plain, "output differs")
@@ -574,7 +571,7 @@ def end_to_end() -> None:
     if plain["wordnet_checked"]:
         check("check_compound_familiarity has no static note", "note" not in plain,
               str(plain.get("note")))
-    check("mõtteliin is suspect without a glossary", len(plain["suspect_compounds"]) == 1, str(plain["suspect_compounds"]))
+    check("andmejanu is unattested without a glossary", "andmejanu" in plain["unattested_compounds"], str(plain["unattested_compounds"]))
 
     print("check_term_consistency with a glossary, end to end")
     out = server.check_term_consistency("Andmestik ja teadusandmestik.", glossary=["Teadusandmestik"])
@@ -589,13 +586,11 @@ def end_to_end() -> None:
     out = server.check_term_consistency("Andmestik ja teadusandmestik.")
     check("nothing is kept for the next call", out == tc_plain, str(out["groups"]))
 
-    print("a listed compound is not suspect")
-    path = term_file("mõtteliin\nvagunireis\n")
+    print("a listed compound is counted as listed")
+    path = term_file("andmejanu\nvagunireis\n")
     reset(**{GLOSSARY_ENV: path})
     try:
-        fam = server.check_compound_familiarity("See on mõtteliin. Vagunireisi andmed.")
-        check("not in suspect_compounds", fam["suspect_compounds"] == [], str(fam["suspect_compounds"]))
-        check("not counted as worth a look", "lähinaaber nõrk" not in fam["summary_estonian"], fam["summary_estonian"])
+        fam = server.check_compound_familiarity("See on andmejanu. Vagunireisi andmed.")
         check("counted as listed",
               fam["summary_estonian"].endswith("Sõnavarast ja tesaurusest puuduvatest on 2 valdkonna sõnastikus."),
               fam["summary_estonian"])
@@ -624,11 +619,11 @@ def end_to_end() -> None:
 
     server._embeddings = lambda: Spy()
     try:
-        server.check_domain_terms("See on vagunisõit ja mõtteliin.")
+        server.check_domain_terms("See on vagunisõit ja andmejanu.")
         check("no most_similar on check_domain_terms' path", searched == [], str(searched))
-        server.check_compound_familiarity("See on mõtteliin.")
+        server.check_compound_familiarity("See on andmejanu.")
         check("check_compound_familiarity still searches an unattested lemma",
-              searched == ["mõtteliin"], str(searched))
+              searched == ["andmejanu"], str(searched))
         searched.clear()
         server.check_compound_familiarity("Käisin raamatukogus.")
         check("but not an attested one", searched == [], str(searched))
